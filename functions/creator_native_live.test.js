@@ -1,0 +1,12 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');const m=require('./creator_native_live');
+const accountId='UC'+'x'.repeat(22),user={email:'owner@example.com'};
+const google={auth:{OAuth2:class{setCredentials(){} async getAccessToken(){return {token:'fake'}}}}};
+const config={accountId,clientId:'x',clientSecret:'y',refreshToken:'z'};
+const response=x=>new Response(JSON.stringify(x));
+const base={user,google,loadConfig:async()=>config};
+test('fresh report twice with flexible metrics and no storage',async()=>{let n=0;const fetcher=async(url)=>{n++;if(url.includes('/channels?'))return response({items:[{id:accountId}]});assert.match(url,/averageViewDuration/);return response({rows:[[n]]});};const args={params:{startDate:'2026-01-01',endDate:'2026-01-31',metrics:'views,averageViewDuration',dimensions:'day'}};const a=await m.run({...base,fetcher,operation:'creator.youtube.analytics',args});const b=await m.run({...base,fetcher,operation:'creator.youtube.analytics',args});assert.equal(n,4);assert.notDeepEqual(a.result,b.result);assert.equal(a.analyticsPersisted,false);});
+test('blocks token injection and arbitrary resources',async()=>{assert.throws(()=>m.params({access_token:'secret'}));await assert.rejects(m.run({...base,operation:'creator.youtube.read',args:{resource:'https://evil.test'},fetcher:async()=>response({items:[{id:accountId}]})}),/RESOURCE_INVALID/);});
+test('account mismatch fails closed',async()=>{await assert.rejects(m.run({...base,operation:'creator.accounts.health',args:{platform:'youtube'},fetcher:async()=>response({items:[]})}),/ACCOUNT_MISMATCH/);});
+test('Instagram fresh insights, token-bearing pagination links removed',async()=>{let n=0;const r=await m.run({user,operation:'creator.instagram.read',args:{resource:'media_insights',mediaId:'456',params:{metric:'reach,views'}},loadConfig:async()=>({accountId:'123',apiVersion:'v25.0',accessToken:'fake'}),fetcher:async(url,opts)=>{assert.equal(opts.headers.Authorization,'Bearer fake');return response(++n===1?{user_id:'123'}:{data:[{name:'reach'}],paging:{next:'https://example.test/?access_token=fake',cursors:{after:'opaque'}}});}});assert.equal(n,2);assert.deepEqual(r.result.paging,{cursors:{after:'opaque'}});});
+test('publication plan cannot claim execution',async()=>{const r=await m.run({user,operation:'creator.schedule.plan',args:{package:{platform:'youtube',accountId,assets:[{artifactId:'x',sha256:'a'.repeat(64),bytes:42}],publishAt:'2099-01-01T00:00:00Z'}}});assert.equal(r.executed,false);assert.equal(r.providerCalled,false);});
