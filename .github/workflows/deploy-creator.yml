@@ -43,23 +43,39 @@ jobs:
           test "$(gcloud functions describe homeCenterMcp --gen2 --project="$PROJECT" --region="$REGION" --format='value(serviceConfig.environmentVariables.HOME_CENTER_SOURCE_COMMIT)')" = "$GITHUB_SHA"
       - name: Deploy scheduled publication worker
         run: |
+          # Deploy exactly the scheduler entrypoint through the already-working gcloud lane.
+          runtime=$(gcloud functions describe homeCenterMcp --gen2 --project="$PROJECT" --region="$REGION" --format='value(serviceConfig.serviceAccountEmail)')
+          test -n "$runtime"
           stage=$(mktemp -d)
           trap 'rm -rf "$stage"' EXIT
-          mkdir "$stage/functions"
-          cp functions/package.json functions/package-lock.json "$stage/functions/"
-          cp functions/creator_*.js functions/artifact_ingest_service.js "$stage/functions/"
-          # Include all transitive local modules, but never load the shared index.
-          find functions -maxdepth 1 -type f -name '*.js' ! -name index.js -exec cp {} "$stage/functions/" \;
+          git archive HEAD functions | tar -x -C "$stage"
           cat > "$stage/functions/index.js" <<'JS'
           const admin = require('firebase-admin');
           const {google} = require('googleapis');
           admin.initializeApp();
-          exports.creatorScheduleTick = require('firebase-functions/v2/scheduler').onSchedule({schedule:'every 1 minutes',timeZone:'Etc/UTC',timeoutSeconds:300,maxInstances:1},async()=>require('./creator_native_live').scheduleTick({admin,google}));
+          exports.creatorScheduleTick = async (req,res) => {
+            if(req.method !== 'POST'){res.status(405).end();return;}
+            try { await require('./creator_native_live').scheduleTick({admin,google}); res.status(204).end(); }
+            catch(e){console.error('creator schedule tick failed',String(e.code||'UNKNOWN'));res.status(500).end();}
+          };
           JS
-          printf '%s\n' '{"functions":{"source":"functions","codebase":"default"}}' > "$stage/firebase.json"
-          ln -s "$GITHUB_WORKSPACE/functions/node_modules" "$stage/functions/node_modules"
-          (cd "$stage" && npx --yes firebase-tools@14.27.0 deploy --only functions:creatorScheduleTick --project "$PROJECT" --non-interactive)
-          test "$(gcloud functions describe creatorScheduleTick --gen2 --project="$PROJECT" --region="$REGION" --format='value(state)')" = ACTIVE
+          gcloud functions deploy creatorScheduleTick --gen2 --project="$PROJECT" --region="$REGION" --runtime=nodejs22 --source="$stage/functions" --entry-point=creatorScheduleTick --trigger-http --no-allow-unauthenticated --service-account="$runtime" --timeout=300s --min-instances=0 --max-instances=1 --memory=512Mi --quiet
+          gcloud functions describe creatorScheduleTick --gen2 --project="$PROJECT" --region="$REGION" --format=json > "$stage/function.json"
+          uri=$(node -p "require('$stage/function.json').serviceConfig.uri")
+          service=$(node -p "require('$stage/function.json').serviceConfig.service.split('/').pop()")
+          test "$(node -p "require('$stage/function.json').state")" = ACTIVE
+          gcloud run services add-iam-policy-binding "$service" --project="$PROJECT" --region="$REGION" --member="serviceAccount:$runtime" --role=roles/run.invoker --quiet
+          # Reuse Firebase's canonical job name to avoid duplicate schedules.
+          job="firebase-schedule-creatorScheduleTick-$REGION"
+          gcloud scheduler jobs list --project="$PROJECT" --location="$REGION" --format=json > "$stage/jobs.json"
+          if node -e 'const j=require(process.argv[1]);process.exit(j.some(x=>x.name.endsWith("/"+process.argv[2]))?0:1)' "$stage/jobs.json" "$job"; then
+            verb=update
+          else
+            verb=create
+          fi
+          gcloud scheduler jobs "$verb" http "$job" --project="$PROJECT" --location="$REGION" --schedule='* * * * *' --time-zone=Etc/UTC --uri="$uri" --http-method=POST --oidc-service-account-email="$runtime" --oidc-token-audience="$uri" --attempt-deadline=300s --max-retry-attempts=0 --quiet
+          gcloud scheduler jobs describe "$job" --project="$PROJECT" --location="$REGION" --format=json > "$stage/job.json"
+          node -e 'const j=require(process.argv[1]);if(j.state!=="ENABLED"||j.schedule!=="* * * * *"||j.httpTarget.uri!==process.argv[2]||j.httpTarget.oidcToken.serviceAccountEmail!==process.argv[3])throw Error("scheduler configuration mismatch");console.log("Scheduler configuration verified")' "$stage/job.json" "$uri" "$runtime"
       - name: Verify live release
         run: |
           curl -fsS "https://us-central1-home-center-dclar.cloudfunctions.net/homeCenterMcp/ready" | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const p=JSON.parse(s);if(!p.ready||p.releaseIdentity.sourceCommit!==process.env.GITHUB_SHA)process.exit(1);console.log("Live release verified")})'
