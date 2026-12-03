@@ -5397,3 +5397,5 @@ exports.speak = onRequest({timeoutSeconds: 60, secrets: [ELEVENLABS_API_KEY, CAR
 exports.ttsVoices = onRequest({timeoutSeconds: 60, secrets: [ELEVENLABS_API_KEY, CARTESIA_API_KEY]}, ttsVoicesHandler);
 
 exports.audioLibraryApi = onRequest({timeoutSeconds: 60}, audioLibraryHandler);
+// Creator publication worker: operational jobs only, no analytics polling.
+exports.creatorScheduleTick = require('firebase-functions/v2/scheduler').onSchedule({schedule:'every 1 minutes',timeZone:'Etc/UTC',timeoutSeconds:300,maxInstances:1},async()=>require('./creator_native_live').scheduleTick({admin,google}));

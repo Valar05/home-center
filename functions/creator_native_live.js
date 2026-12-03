@@ -42,3 +42,9 @@ module.exports.run=async function(input){
  if(input.operation==='creator.capabilities')return {...result,operations:module.exports.entries(),nativeMediaUploadImplemented:true,instagramContainerPublicationImplemented:true,publishingImplemented:true,offlineInstagramSchedulingImplemented:false,publicationLiveVerified:false};
  return result;
 };
+
+const schedule=require('./creator_schedule');
+const priorScheduleEntries=module.exports.entries,priorScheduleRun=module.exports.run;
+module.exports.entries=()=>({...priorScheduleEntries(),...schedule.entries()});
+module.exports.run=async input=>{if(Object.hasOwn(schedule.entries(),input.operation))return schedule.run({...input,loadConfig:input.loadConfig||load});const r=await priorScheduleRun(input);return input.operation==='creator.capabilities'?{...r,operations:module.exports.entries(),durableInstagramScheduleSourceImplemented:true}:r;};
+module.exports.scheduleTick=({admin,google})=>schedule.tick({admin,google,loadConfig:load,session});

@@ -2,7 +2,7 @@
 # Owner-only approval, no credential persistence. Run in a real Termux tty.
 import argparse, json, hashlib, hmac, getpass, time, re, sys
 p=argparse.ArgumentParser();p.add_argument('operation');p.add_argument('request_id');p.add_argument('payload_file');p.add_argument('--email',required=True);a=p.parse_args()
-allowed={'creator.youtube.video.update','creator.youtube.schedule','creator.youtube.comment.reply','creator.instagram.comment.reply','creator.youtube.upload','creator.instagram.container.create','creator.instagram.container.publish'}
+allowed={'creator.schedule.create','creator.schedule.cancel','creator.youtube.video.update','creator.youtube.schedule','creator.youtube.comment.reply','creator.instagram.comment.reply','creator.youtube.upload','creator.instagram.container.create','creator.instagram.container.publish'}
 if a.operation not in allowed or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',a.request_id):sys.exit('Unsupported operation or request ID')
 with open(a.payload_file,encoding='utf8') as f: payload=json.load(f)
 # JS canonical number encoding is intentionally avoided for approval payloads.
