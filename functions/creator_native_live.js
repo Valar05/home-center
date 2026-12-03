@@ -32,3 +32,13 @@ module.exports.run=async function(input){
  if(input.operation==='creator.capabilities')return {...result,operations:module.exports.entries(),nativeVideoUpdateImplemented:true,nativeExistingVideoSchedulingImplemented:true,signedCommentReplyImplemented:true,ownerApprovalRequired:true};
  return result;
 };
+
+const publication=require('./creator_publication');
+const previousPublicationRun=module.exports.run,previousPublicationEntries=module.exports.entries;
+module.exports.entries=()=>({...previousPublicationEntries(),...publication.entries()});
+module.exports.run=async function(input){
+ if(Object.hasOwn(publication.entries(),input.operation))return publication.run({...input,session,loadConfig:input.loadConfig||load});
+ const result=await previousPublicationRun(input);
+ if(input.operation==='creator.capabilities')return {...result,operations:module.exports.entries(),nativeMediaUploadImplemented:true,instagramContainerPublicationImplemented:true,publishingImplemented:true,offlineInstagramSchedulingImplemented:false,publicationLiveVerified:false};
+ return result;
+};
