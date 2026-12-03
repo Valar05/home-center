@@ -43,7 +43,22 @@ jobs:
           test "$(gcloud functions describe homeCenterMcp --gen2 --project="$PROJECT" --region="$REGION" --format='value(serviceConfig.environmentVariables.HOME_CENTER_SOURCE_COMMIT)')" = "$GITHUB_SHA"
       - name: Deploy scheduled publication worker
         run: |
-          npx --yes firebase-tools@14.27.0 deploy --only functions:creatorScheduleTick --project "$PROJECT" --non-interactive
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          mkdir "$stage/functions"
+          cp functions/package.json functions/package-lock.json "$stage/functions/"
+          cp functions/creator_*.js functions/artifact_ingest_service.js "$stage/functions/"
+          # Include all transitive local modules, but never load the shared index.
+          find functions -maxdepth 1 -type f -name '*.js' ! -name index.js -exec cp {} "$stage/functions/" \;
+          cat > "$stage/functions/index.js" <<'JS'
+          const admin = require('firebase-admin');
+          const {google} = require('googleapis');
+          admin.initializeApp();
+          exports.creatorScheduleTick = require('firebase-functions/v2/scheduler').onSchedule({schedule:'every 1 minutes',timeZone:'Etc/UTC',timeoutSeconds:300,maxInstances:1},async()=>require('./creator_native_live').scheduleTick({admin,google}));
+          JS
+          printf '%s\n' '{"functions":{"source":"functions","codebase":"default"}}' > "$stage/firebase.json"
+          ln -s "$GITHUB_WORKSPACE/functions/node_modules" "$stage/functions/node_modules"
+          (cd "$stage" && npx --yes firebase-tools@14.27.0 deploy --only functions:creatorScheduleTick --project "$PROJECT" --non-interactive)
           test "$(gcloud functions describe creatorScheduleTick --gen2 --project="$PROJECT" --region="$REGION" --format='value(state)')" = ACTIVE
       - name: Verify live release
         run: |
