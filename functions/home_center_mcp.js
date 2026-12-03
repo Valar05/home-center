@@ -5084,6 +5084,7 @@ function driveOperationRegistry() {
       'ritsu.cloud.pair.status': {summary: 'Read whether the newly approved Ritsu Control app has claimed its Home Center cloud pairing credentials.', write: false, requiredScopes: [], input: {pairingId: 'new Ritsu Control pairing ID'}},
       'security.identity_status': {summary: 'Read owner-only revocation status for an identity explicitly blocked by Home Center policy.', write: false, requiredScopes: [], input: {email: 'blocked Home Center email'}},
       'security.revoke_identity': {summary: 'Owner-only fail-closed revocation of every Home Center credential, membership, delegated token, and paired phone device for an identity explicitly blocked by policy.', write: true, requiresRequestId: true, requiredScopes: [], input: {email: 'blocked Home Center email', approved: 'boolean true', requestId: 'string'}},
+      ...require('./creator_native_live').entries(),
       ...artifactOperationEntries(),
       ...tvtroperOperationEntries(),
       ...blenderWorkspaceOperationEntries(),
@@ -6044,6 +6045,11 @@ async function driveOperationRunOperation({google, admin, auth, user, extra = nu
   }
   const registry = driveOperationRegistry();
   if (!registry.operations[operation]) throw Object.assign(new Error('Unsupported drive_operation operation: ' + operation), {status: 400});
+  if (require('./creator_native_live').entries()[operation]) {
+    requireCreditGatedEmail(user && user.email, operation);
+    const result = await require('./creator_native_live').run({admin, google, user, operation, args: safeObject(args.args)});
+    return {operation, registryVersion: registry.version, completed: true, result};
+  }
   if (operation === 'ritsu.cloud.pair.approve' || operation === 'ritsu.cloud.pair.status') {
     requireCreditGatedEmail(user && user.email, operation);
     const result = await runRitsuCloudPairMcp({admin,user,operation,args:safeObject(args.args)});
