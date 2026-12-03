@@ -21,3 +21,14 @@ async function run({google,user,operation,args={},loadConfig=load,fetcher=fetch}
  else if(operation==='creator.instagram.read'){const root=`https://graph.instagram.com/${c.apiVersion}`;const edge=args.resource||'account';if(['account','media','stories','insights','content_publishing_limit','mentioned_media','mentioned_comment'].includes(edge)){base=`${root}/${id(c.accountId)}${edge==='account'?'':'/'+edge}`;}else if(['media_item','media_insights','children','comments','comment','replies'].includes(edge)){const isComment=['comment','replies'].includes(edge);base=`${root}/${id(isComment?args.commentId:args.mediaId)}${({media_item:'',media_insights:'/insights',children:'/children',comments:'/comments',comment:'',replies:'/replies'})[edge]}`;}else throw err('CREATOR_RESOURCE_INVALID');if(q.has('limit')&&(!/^\d+$/.test(q.get('limit'))||Number(q.get('limit'))>100))throw err('CREATOR_PAGE_LIMIT');}
  else throw err('CREATOR_OPERATION_INVALID');const result=await jsonGet(base,q,token,fetcher);return {platform,accountId:c.accountId,source:base,retrievedAt:new Date().toISOString(),providerCalled:true,analyticsPersisted:false,result};}
 module.exports={entries,run,params,scrub,plan};
+
+const mutation=require('./creator_mutations');
+const originalRun=module.exports.run;
+const originalEntries=module.exports.entries;
+module.exports.entries=()=>({...originalEntries(),...mutation.entries()});
+module.exports.run=async function(input){
+ if(Object.hasOwn(mutation.entries(),input.operation))return mutation.run({...input,session,loadConfig:input.loadConfig||load});
+ const result=await originalRun(input);
+ if(input.operation==='creator.capabilities')return {...result,operations:module.exports.entries(),nativeVideoUpdateImplemented:true,nativeExistingVideoSchedulingImplemented:true,signedCommentReplyImplemented:true,ownerApprovalRequired:true};
+ return result;
+};
