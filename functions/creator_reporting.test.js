@@ -1,0 +1,12 @@
+'use strict';
+const t=require('node:test'),a=require('node:assert/strict'),m=require('./creator_reporting');
+const h='date,channel_id,video_id,video_thumbnail_impressions,video_thumbnail_impressions_ctr\n';
+const type='channel_reach_basic_a1';
+t('job approval is bound to exact payload',()=>{const crypto=require('node:crypto'),canonical=require('./creator_mutations').canonical,owner='owner',c={approvalKey:'a'.repeat(64)},args={requestId:'request_1234567890',payload:{reportTypeId:type},approval:{expiresAt:Date.now()+60000}};args.approval.signature=crypto.createHmac('sha256',Buffer.from(c.approvalKey,'hex')).update(canonical({owner,operation:'creator.youtube.reporting.ensureJob',requestId:args.requestId,payload:args.payload,expiresAt:args.approval.expiresAt})).digest('hex');a.equal(m.authorizeJob(owner,args,c),type);args.payload.reportTypeId='channel_reach_combined_a1';a.throws(()=>m.authorizeJob(owner,args,c),/APPROVAL_MISMATCH/);});
+t('job pagination is exhaustive',async()=>{let calls=0;const jobs=await m.listJobs('fake',async()=>new Response(JSON.stringify(++calls===1?{jobs:[{id:'a'}],nextPageToken:'next'}:{jobs:[{id:'b'}]})));a.equal(calls,2);a.equal(jobs.length,2);});
+t('weighted CTR and missing data',()=>{const p=m.parse(h+'20261201,c,a,100,10\n20261201,c,b,900,2\n20261201,c,d,50,\n',type,'c');a.equal(p.aggregate.weightedCtrProviderUnits,2.8);a.equal(p.aggregate.ctrCoveredImpressions,1000);a.equal(p.aggregate.complete,false);});
+t('header only is not zero',()=>a.equal(m.parse(h,type,'c').aggregate.observedImpressions,null));
+t('reject account and duplicate grain',()=>{a.throws(()=>m.parse(h+'20261201,x,a,1,2',type,'c'),/MISMATCH/);a.throws(()=>m.parse(h+'20261201,c,a,1,2\n20261201,c,a,1,2',type,'c'),/DUPLICATE/);});
+t('all missing impressions are not zero',()=>a.equal(m.parse(h+'20261201,c,a,,',type,'c').aggregate.observedImpressions,null));
+t('quoted CSV',()=>a.deepEqual(m.csv('a,b\r\n"x,y","a""b"\r\n'),[['a','b'],['x,y','a"b']]));
+t('download uses provider metadata and no caller URL',async()=>{const fake=async u=>new Response(u.endsWith('/jobs/j')?JSON.stringify({id:'j',reportTypeId:type}):u.endsWith('/reports/r')?JSON.stringify({id:'r',jobId:'j',downloadUrl:'https://youtubereporting.googleapis.com/download/test'}):h+'20261201,c,a,100,2');const r=await m.run({user:{email:'a@b'},args:{jobId:'j',reportId:'r'},session:async()=>({c:{accountId:'c'},token:'fake'}),fetcher:fake});a.equal(r.aggregate.observedImpressions,100);a.equal(r.analyticsPersisted,false);});
