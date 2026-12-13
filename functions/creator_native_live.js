@@ -48,3 +48,5 @@ const priorScheduleEntries=module.exports.entries,priorScheduleRun=module.export
 module.exports.entries=()=>({...priorScheduleEntries(),...schedule.entries()});
 module.exports.run=async input=>{if(Object.hasOwn(schedule.entries(),input.operation))return schedule.run({...input,loadConfig:input.loadConfig||load});const r=await priorScheduleRun(input);return input.operation==='creator.capabilities'?{...r,operations:module.exports.entries(),durableInstagramScheduleSourceImplemented:true}:r;};
 module.exports.scheduleTick=({admin,google})=>schedule.tick({admin,google,loadConfig:load,session});
+
+require('./creator_analytics_intelligence').install(module.exports,{identity,session,load,params,canonical:mutation.canonical});
