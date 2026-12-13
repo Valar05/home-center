@@ -29,15 +29,30 @@ if [[ ${1:-} == --doctor ]]; then doctor=true; shift; fi
 if [[ ${1:-} == --retry ]]; then retry=true; shift; fi
 # Resolver first requires authenticated SSH to THECAULDRON and writes verified endpoint.
 resolve() {
-  local output rc
-  output="$(python3 "$RESOLVER" 2>"${TMPDIR:-/tmp}/cauldron-resolve-$$.err")"; rc=$?
+  local output rc err logdir saved message
+  err="$(mktemp "${TMPDIR:-/tmp}/cauldron-resolve.XXXXXXXX")" || { echo 'CAULDRON_ERROR=diagnostic_temp_failed' >&2; return 3; }
+  output="$(python3 "$RESOLVER" 2>"$err")"; rc=$?
   if ((rc!=0)); then
-    echo "CAULDRON_ERROR=resolution_failed; ssh authentication, Tailscale connectivity, or Windows sshd unavailable" >&2
-    cat "${TMPDIR:-/tmp}/cauldron-resolve-$$.err" >&2
-    rm -f "${TMPDIR:-/tmp}/cauldron-resolve-$$.err"
+    # Do not claim Tailscale is off. A timeout can also be sleep, firewall or sshd.
+    if grep -Eqi 'host key verification failed|remote host identification has changed' "$err"; then
+      message='Cauldron: SSH host identity failed. Do not bypass the host-key check.'
+    elif grep -Eqi 'permission denied|authentication failed|too many authentication failures' "$err"; then
+      message='Cauldron: SSH authentication failed. Check your existing SSH credentials.'
+    elif grep -Eqi 'connection timed out|could not resolve hostname|no address associated|network is unreachable|no route to host|connection refused|cauldron_not_found' "$err"; then
+      message='Start Tailscale, you dumbass. Check both devices and wake Cauldron, then retry.'
+    else
+      message='Cauldron could not connect. Check Tailscale and Cauldron first.'
+    fi
+    logdir="$HOME/.local/state/cauldron-ssh"
+    saved="$err"
+    if mkdir -p -- "$logdir" && mv -f -- "$err" "$logdir/last-resolver-error.log"; then saved="$logdir/last-resolver-error.log"; fi
+    printf '%s\n' "$message" >&2
+    printf 'CAULDRON_ERROR=resolution_failed; rc=%s; details=%s\n' "$rc" "$saved" >&2
+    # Capturing callers keep their machine-readable resolver evidence; interactive users get the short message.
+    if [[ ! -t 2 || ${CAULDRON_VERBOSE:-0} == 1 ]]; then cat -- "$saved" >&2; fi
     return "$rc"
   fi
-  rm -f "${TMPDIR:-/tmp}/cauldron-resolve-$$.err"
+  rm -f -- "$err"
   printf '%s' "$output"
 }
 endpoint="$(resolve)" || exit $?
