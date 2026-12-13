@@ -46,10 +46,10 @@ resolve() {
     logdir="$HOME/.local/state/cauldron-ssh"
     saved="$err"
     if mkdir -p -- "$logdir" && mv -f -- "$err" "$logdir/last-resolver-error.log"; then saved="$logdir/last-resolver-error.log"; fi
-    printf '%s\n' "$message" >&2
     printf 'CAULDRON_ERROR=resolution_failed; rc=%s; details=%s\n' "$rc" "$saved" >&2
     # Capturing callers keep their machine-readable resolver evidence; interactive users get the short message.
     if [[ ! -t 2 || ${CAULDRON_VERBOSE:-0} == 1 ]]; then cat -- "$saved" >&2; fi
+    printf '%s\n' "$message" >&2
     return "$rc"
   fi
   rm -f -- "$err"
