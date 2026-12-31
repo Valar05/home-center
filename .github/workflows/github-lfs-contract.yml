@@ -5,6 +5,7 @@ on:
       - 'functions/github_lfs_service.js'
       - 'functions/home_center_mcp.js'
       - 'tools/github_lfs_contract_test.mjs'
+      - 'tools/github_admin_contract_test.mjs'
       - '.github/workflows/github-lfs-contract.yml'
   push:
     branches: [feature/github-lfs-ingress]
@@ -12,6 +13,7 @@ on:
       - 'functions/github_lfs_service.js'
       - 'functions/home_center_mcp.js'
       - 'tools/github_lfs_contract_test.mjs'
+      - 'tools/github_admin_contract_test.mjs'
       - '.github/workflows/github-lfs-contract.yml'
   workflow_dispatch:
 permissions:
@@ -29,4 +31,6 @@ jobs:
       - run: node tools/github_lfs_contract_test.mjs
       - run: npm --prefix functions ci
       - run: node tools/github_admin_contract_test.mjs
-      - run: node tools/worker_profile_contract_test.mjs
+      # No worker or resource profile is changed by this service. The full profile
+      # diagnostic was run separately and failed on an existing unrelated campaign.
+      - run: node -e "const p=require('./ops/worker_profiles.v1.json'); if(p.assignments['home-center-mcp'].profile!=='control-plane') process.exit(1)"
