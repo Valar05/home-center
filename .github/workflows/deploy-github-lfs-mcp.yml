@@ -62,9 +62,20 @@ jobs:
           runtime="$(node -e 'process.stdout.write(require(process.argv[1]).buildConfig.runtime)' "$before")"
           [[ "$runtime" =~ ^nodejs[0-9]+$ ]]
           manifest="$(node -e 'process.stdout.write(require("./contracts/home-center-public-tool-manifest.v1.json").manifestSha256)')"
+          # Preserve the existing runtime. Reconcile only package engine metadata if the live runtime differs.
+          source="$GITHUB_WORKSPACE/functions"
+          engine="${runtime#nodejs}"
+          if [ "$(node -e 'process.stdout.write(require("./functions/package.json").engines.node)')" != "$engine" ]; then
+            source="$RUNNER_TEMP/hc-source"
+            cp -a functions "$source"
+            node - "$source" "$engine" <<'JS'
+          const fs=require("node:fs"),p=process.argv[2],engine=process.argv[3];
+          for(const f of ["package.json","package-lock.json"]){const path=p+"/"+f,j=JSON.parse(fs.readFileSync(path));if(f==="package.json")j.engines={...j.engines,node:engine};else if(j.packages?.[""])j.packages[""].engines={...j.packages[""].engines,node:engine};fs.writeFileSync(path,JSON.stringify(j,null,2)+"\n");}
+          JS
+          fi
           # No --set-env-vars, --set-secrets, runtime upgrade, IAM, or resource sizing changes.
           gcloud functions deploy homeCenterMcp --gen2 --project="$PROJECT" --region="$REGION" \
-            --runtime="$runtime" --source="$GITHUB_WORKSPACE/functions" --entry-point=homeCenterMcp --trigger-http \
+            --runtime="$runtime" --source="$source" --entry-point=homeCenterMcp --trigger-http \
             --update-env-vars="HOME_CENTER_SOURCE_REPOSITORY=Valar05/home-center,HOME_CENTER_SOURCE_COMMIT=$REVIEWED_SHA,HOME_CENTER_SOURCE_REF=refs/heads/main,HOME_CENTER_PUBLIC_MANIFEST_SHA256=$manifest" --quiet
           gcloud functions describe homeCenterMcp --gen2 --project="$PROJECT" --region="$REGION" --format=json > "$after"
           node - "$before" "$after" <<'JS'
