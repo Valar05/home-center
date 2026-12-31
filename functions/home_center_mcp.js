@@ -3,6 +3,7 @@ const {runRitsuCloudPairMcp} = require('./ritsu_cloud_pairing_mcp');
 const {Readable, Transform} = require('node:stream');
 const {pipeline} = require('node:stream/promises');
 const {Storage} = require('@google-cloud/storage');
+const githubLfs = require('./github_lfs_service');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -50,6 +51,7 @@ const {
 } = require('./sfx_forge_service');
 const {armoryReceiptOperation, armoryRecountOperation, armoryCasingOperation} = require('./armory_range_service');
 const {
+  ARTIFACT_BUCKET,
   ARTIFACT_INGEST_MAX_BYTES,
   artifactOperationEntries,
   ingestArtifactUploadOperation,
@@ -3286,7 +3288,7 @@ async function githubAdminAuthStatusOperation({user, githubAdmin = {}}) {
     disabledReasons,
     diagnostics: {installationProbe},
     secretsExposed: false,
-    supportedOperations: ['github_admin.auth_status', 'github_admin.repos.create', 'github_admin.repos.configure', 'github_admin.branches.create', 'github_admin.files.upsert', 'github_admin.pull_requests.create', 'github_admin.pull_requests.merge', 'github_admin.workflows.dispatch', 'github_admin.inventory_rulesets', 'github_admin.create_ruleset', 'github_admin.update_ruleset', 'github_admin.verify_ruleset_readback'],
+    supportedOperations: ['github_admin.lfs.inventory', 'github_admin.lfs.ingest_artifact', 'github_admin.lfs.copy_from_git', 'github_admin.lfs.verify', 'github_admin.auth_status', 'github_admin.repos.create', 'github_admin.repos.configure', 'github_admin.branches.create', 'github_admin.files.upsert', 'github_admin.pull_requests.create', 'github_admin.pull_requests.merge', 'github_admin.workflows.dispatch', 'github_admin.inventory_rulesets', 'github_admin.create_ruleset', 'github_admin.update_ruleset', 'github_admin.verify_ruleset_readback'],
   };
 }
 async function githubAdminCreateRepoOperation({admin, user, githubAdmin, args = {}}) {
@@ -3476,6 +3478,50 @@ async function githubAdminDispatchWorkflowOperation({admin, user, githubAdmin, a
   return {...result, audit: audit.audit};
 }
 
+async function githubAdminLfsOperation({admin,user,githubAdmin,args={},operation}) {
+  requireGitHubAdminUser(user);
+  const repo = safeGitHubRepo(args.repo);
+  requireGitHubAdminOwner(githubAdmin,user,repo.split('/')[0]);
+  const request = (route, options={})=>githubAdminRequest(githubAdmin,user,route,options);
+  if(operation==='github_admin.lfs.inventory')return githubLfs.inventory({request,repo,ref:args.ref||'main',offset:args.offset,limit:args.limit});
+  const tokenInfo=await githubAdminToken(githubAdmin,user);
+  if(operation==='github_admin.lfs.verify'){
+    const want=githubLfs.oidSpec(args.expectedSha256,args.expectedByteCount);
+    return {repo,oid:want.oid,size:want.size,remoteReadback:await githubLfs.verifyRemote(fetch,tokenInfo.token,repo,want)};
+  }
+  requireGitHubAdminEnabled();
+  if(args.approved!==true)throw Object.assign(new Error('Explicit approved=true is required for an LFS import.'),{status:400,code:'github_lfs_approval_required'});
+  const requestId=createRequestId(args.requestId);
+  const branch=safeGitHubRef(args.branch||'main');
+  const assetPath=githubLfs.safePath(args.path);
+  const binding=createHash('sha256').update(JSON.stringify({operation,repo,branch,path:assetPath,artifactId:args.artifactId||null,sourceRepo:args.sourceRepo||null,sourceCommit:args.sourceCommit||null,sourcePath:args.sourcePath||null,sourceBlobSha:args.sourceBlobSha||null,expectedSha256:args.expectedSha256||null,expectedByteCount:args.expectedByteCount||null})).digest('hex');
+  const existing=await existingGitHubAdminAudit(admin,user,requestId);
+  if(existing&&existing.result&&existing.result.inputBinding!==binding)throw Object.assign(new Error('Request ID already belongs to another LFS import.'),{status:409,code:'github_lfs_request_conflict'});
+  let want,source,provenance;
+  if(operation==='github_admin.lfs.ingest_artifact'){
+    want=githubLfs.oidSpec(args.expectedSha256,args.expectedByteCount);
+    const {manifest}=await readArtifactOperation({user,args:{artifactId:args.artifactId}});
+    const d=manifest?.destination;
+    if(manifest?.ownerEmail!==String(user.email||'').toLowerCase()||manifest?.artifactId!==args.artifactId||manifest?.verification?.verified!==true||d?.bucket!==ARTIFACT_BUCKET||!d.objectName||d.sha256!==want.oid||d.byteCount!==want.size)throw Object.assign(new Error('Owner-bound verified artifact does not match requested SHA-256/size.'),{status:409,code:'github_lfs_artifact_mismatch'});
+    const object=new Storage().bucket(ARTIFACT_BUCKET).file(d.objectName);
+    source=()=>object.createReadStream();
+    provenance={artifactId:manifest.artifactId,sourceSha256:want.oid,sourceBytes:want.size};
+  }else if(operation==='github_admin.lfs.copy_from_git'){
+    const sourceRepo=safeGitHubRepo(args.sourceRepo);
+    requireGitHubAdminOwner(githubAdmin,user,sourceRepo.split('/')[0]);
+    const sourcePath=githubLfs.safePath(args.sourcePath);
+    const resolved=await githubLfs.sourceFromGit({request,token:tokenInfo.token,repo:sourceRepo,commit:args.sourceCommit,path:sourcePath,expectedBlobSha:args.sourceBlobSha});
+    want=resolved.want;source=resolved.source;
+    provenance={sourceRepo,sourceCommit:args.sourceCommit,sourcePath,sourceBlobSha:args.sourceBlobSha,sourceWasLfs:resolved.sourceWasLfs,sourceSha256:want.oid,sourceBytes:want.size};
+  }else throw Object.assign(new Error('Unsupported LFS operation.'),{status:400});
+  const published=await githubLfs.publish({request,token:tokenInfo.token,repo,branch,path:assetPath,want,source});
+  const result={...published,provenance,inputBinding:binding,authMode:tokenInfo.mode,auditRequestId:requestId};
+  if(existing&&existing.status==='success'&&existing.result)return {...result,idempotent:true,audit:existing};
+  const audit=await auditWrite(admin,{actor:user.email||user.uid||'unknown',authKind:user.authKind,tool:operation,operation,requestId,fileId:'github:'+repo+'/'+assetPath,affectedFileIds:['github:'+repo+'/'+assetPath,'github:'+repo+'@'+published.commit],oldMetadata:null,newMetadata:{oid:published.oid,size:published.size,commit:published.commit,remoteReadback:published.remoteReadback},oldParents:[],newParents:[branch],reversible:false,rollback:null,callerNote:args.callerNote,providerSummary:'Verified private Git LFS source and remote readback before publishing pointer.',result});
+  return {...result,audit:audit.audit};
+}
+
+
 async function githubAdminOperationRunOperation({admin, user, githubAdmin = {}, args = {}}) {
   requireGitHubAdminUser(user);
   const operation = safeText(args.operation || args.type || args.toolName, 120);
@@ -3484,6 +3530,7 @@ async function githubAdminOperationRunOperation({admin, user, githubAdmin = {}, 
   delete operationArgs.type;
   delete operationArgs.toolName;
   delete operationArgs.args;
+  if (operation.startsWith('github_admin.lfs.') && githubAdminOperationEntries()[operation]) return githubAdminLfsOperation({admin,user,githubAdmin,args:operationArgs,operation});
   if (operation === 'github_admin.auth_status') return githubAdminAuthStatusOperation({user, githubAdmin, args: operationArgs});
   if (operation === 'github_admin.repos.create') return githubAdminCreateRepoOperation({admin, user, githubAdmin, args: operationArgs});
   if (operation === 'github_admin.repos.configure') return githubAdminConfigureRepoOperation({admin, user, githubAdmin, args: operationArgs});
@@ -3502,6 +3549,10 @@ async function githubAdminOperationRunOperation({admin, user, githubAdmin = {}, 
 function githubAdminOperationEntries() {
   return {
     'github_admin.auth_status': {summary: 'Inspect Home Center GitHub admin authority without exposing secrets.', write: false, input: {}},
+    'github_admin.lfs.inventory': {summary:'Inventory immutable model, motion and binary candidates in an owner-authorized repository.',write:false,input:{repo:'owner/name',ref:'branch or commit SHA',offset:'optional integer',limit:'optional integer 1-100'}},
+    'github_admin.lfs.ingest_artifact': {summary:'Upload an owner-bound verified storage artifact to private Git LFS, download and hash remote bytes, then publish and read back its pointer.',write:true,requiresRequestId:true,requiredPermissions:['Contents: write'],input:{approved:'must be true',requestId:'string',repo:'owner/name',branch:'string',path:'LFS tracked repository path',artifactId:'string',expectedSha256:'hex',expectedByteCount:'integer'}},
+    'github_admin.lfs.copy_from_git': {summary:'Copy an immutable source Git blob or LFS object into a private Git LFS destination, preserving bytes and never updating the source.',write:true,requiresRequestId:true,requiredPermissions:['Contents: read and write'],input:{approved:'must be true',requestId:'string',repo:'owner/name',branch:'string',path:'LFS tracked repository path',sourceRepo:'owner/name',sourceCommit:'immutable commit SHA',sourcePath:'repository path',sourceBlobSha:'Git blob SHA'}},
+    'github_admin.lfs.verify': {summary:'Download actual private Git LFS object bytes and independently verify SHA-256 and length.',write:false,requiredPermissions:['Contents: read'],input:{repo:'owner/name',expectedSha256:'hex',expectedByteCount:'integer'}},
     'github_admin.repos.create': {summary: 'Create a repository through the configured GitHub App/admin authority and audit the mutation.', write: true, requiresRequestId: true, requiredPermissions: ['Administration: write'], input: {owner: 'string', ownerType: 'org|user', name: 'string', visibility: 'private|public|internal', description: 'optional string', autoInit: 'optional boolean', requestId: 'string'}},
     'github_admin.repos.configure': {summary: 'Update safe repository settings through GitHub admin authority and audit the mutation.', write: true, requiresRequestId: true, requiredPermissions: ['Administration: write'], input: {repo: 'owner/name', description: 'optional string', default_branch: 'optional string', mergeSettings: 'optional booleans', requestId: 'string'}},
     'github_admin.branches.create': {summary: 'Create a branch from an existing branch or explicit SHA.', write: true, requiresRequestId: true, requiredPermissions: ['Contents: write'], input: {repo: 'owner/name', branch: 'string', fromBranch: 'optional string', sha: 'optional commit SHA', requestId: 'string'}},
