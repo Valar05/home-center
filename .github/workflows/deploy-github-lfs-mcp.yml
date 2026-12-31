@@ -68,10 +68,10 @@ jobs:
             --update-env-vars="HOME_CENTER_SOURCE_REPOSITORY=Valar05/home-center,HOME_CENTER_SOURCE_COMMIT=$REVIEWED_SHA,HOME_CENTER_SOURCE_REF=refs/heads/main,HOME_CENTER_PUBLIC_MANIFEST_SHA256=$manifest" --quiet
           gcloud functions describe homeCenterMcp --gen2 --project="$PROJECT" --region="$REGION" --format=json > "$after"
           node - "$before" "$after" <<'JS'
-          const a=require(process.argv[2]),b=require(process.argv[3]),assert=require('node:assert/strict');
+          const a=require(process.argv[2]),b=require(process.argv[3]);
           const release=new Set(['HOME_CENTER_SOURCE_REPOSITORY','HOME_CENTER_SOURCE_COMMIT','HOME_CENTER_SOURCE_REF','HOME_CENTER_PUBLIC_MANIFEST_SHA256']);
           const scrub=x=>Object.fromEntries(Object.entries(x||{}).filter(([k])=>!release.has(k)).sort(([a],[b])=>a.localeCompare(b)));
-          assert.deepEqual(scrub(a.serviceConfig.environmentVariables),scrub(b.serviceConfig.environmentVariables),'unrelated environment changed');
+          if(JSON.stringify(scrub(a.serviceConfig.environmentVariables))!==JSON.stringify(scrub(b.serviceConfig.environmentVariables)))throw Error('Unrelated environment changed');
           for(const k of ['serviceAccountEmail','availableMemory','availableCpu','maxInstanceCount','minInstanceCount','timeoutSeconds','ingressSettings','maxInstanceRequestConcurrency','secretEnvironmentVariables','secretVolumes']) {
             // Never print secret metadata or environment values on mismatch.
             if(JSON.stringify(a.serviceConfig[k])!==JSON.stringify(b.serviceConfig[k])) throw Error('Existing deployment configuration changed: '+k);
