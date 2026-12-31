@@ -1,0 +1,92 @@
+name: Deploy verified Git LFS Home Center extension
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Exact reviewed main commit SHA
+        required: true
+        type: string
+      confirm:
+        description: Type deploy to update only existing Home Center MCP source
+        required: true
+        type: string
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: deploy-home-center-mcp
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: ${{ inputs.confirm == 'deploy' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROJECT: home-center-dclar
+      REGION: us-central1
+      REVIEWED_SHA: ${{ inputs.source_commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+      - name: Pin reviewed main source
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$REVIEWED_SHA"
+          mkdir -p .git/info
+          printf '%s\n' 'experiments/ascii-kinesis/001-backward-stairs/backward-stairs-ascii.mp4 -filter -diff -merge' 'experiments/ascii-kinesis/v2-locomotion-002-overhead-support-handoff/overhead-support-handoff.mp4 -filter -diff -merge' >> .git/info/attributes
+          git reset --hard "$REVIEWED_SHA"
+          git clean -fd
+          sh tools/assert_home_center_mcp_main_release.sh "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm --prefix functions ci
+      - run: node tools/github_lfs_contract_test.mjs && node tools/github_admin_contract_test.mjs
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Update only existing MCP source and release labels
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          before="$RUNNER_TEMP/hc-before.json"
+          after="$RUNNER_TEMP/hc-after.json"
+          gcloud functions describe homeCenterMcp --gen2 --project="$PROJECT" --region="$REGION" --format=json > "$before"
+          runtime="$(node -e 'process.stdout.write(require(process.argv[1]).buildConfig.runtime)' "$before")"
+          [[ "$runtime" =~ ^nodejs[0-9]+$ ]]
+          manifest="$(node -e 'process.stdout.write(require("./contracts/home-center-public-tool-manifest.v1.json").manifestSha256)')"
+          # No --set-env-vars, --set-secrets, runtime upgrade, IAM, or resource sizing changes.
+          gcloud functions deploy homeCenterMcp --gen2 --project="$PROJECT" --region="$REGION" \
+            --runtime="$runtime" --source="$GITHUB_WORKSPACE/functions" --entry-point=homeCenterMcp --trigger-http \
+            --update-env-vars="HOME_CENTER_SOURCE_REPOSITORY=Valar05/home-center,HOME_CENTER_SOURCE_COMMIT=$REVIEWED_SHA,HOME_CENTER_SOURCE_REF=refs/heads/main,HOME_CENTER_PUBLIC_MANIFEST_SHA256=$manifest" --quiet
+          gcloud functions describe homeCenterMcp --gen2 --project="$PROJECT" --region="$REGION" --format=json > "$after"
+          node - "$before" "$after" <<'JS'
+          const a=require(process.argv[2]),b=require(process.argv[3]),assert=require('node:assert/strict');
+          const release=new Set(['HOME_CENTER_SOURCE_REPOSITORY','HOME_CENTER_SOURCE_COMMIT','HOME_CENTER_SOURCE_REF','HOME_CENTER_PUBLIC_MANIFEST_SHA256']);
+          const scrub=x=>Object.fromEntries(Object.entries(x||{}).filter(([k])=>!release.has(k)).sort(([a],[b])=>a.localeCompare(b)));
+          assert.deepEqual(scrub(a.serviceConfig.environmentVariables),scrub(b.serviceConfig.environmentVariables),'unrelated environment changed');
+          for(const k of ['serviceAccountEmail','availableMemory','availableCpu','maxInstanceCount','minInstanceCount','timeoutSeconds','ingressSettings','maxInstanceRequestConcurrency','secretEnvironmentVariables','secretVolumes']) {
+            // Never print secret metadata or environment values on mismatch.
+            if(JSON.stringify(a.serviceConfig[k])!==JSON.stringify(b.serviceConfig[k])) throw Error('Existing deployment configuration changed: '+k);
+          }
+          if(a.buildConfig.runtime!==b.buildConfig.runtime) throw Error('Existing runtime changed');
+          console.log('Preserved existing runtime, environment, secret bindings and resource configuration.');
+          JS
+          rm -f "$before" "$after"
+      - name: Verify runtime release identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error "https://$REGION-$PROJECT.cloudfunctions.net/homeCenterMcp/ready" -o "$RUNNER_TEMP/hc-ready.json"
+          node - "$RUNNER_TEMP/hc-ready.json" <<'JS'
+          const p=require(process.argv[2]);
+          if(p.ready!==true||p.releaseIdentity?.sourceCommit!==process.env.REVIEWED_SHA)throw Error('Live release identity mismatch');
+          console.log('Live source commit verified: '+p.releaseIdentity.sourceCommit);
+          JS
