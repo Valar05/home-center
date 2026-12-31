@@ -1,0 +1,32 @@
+name: Git LFS ingress contract
+on:
+  pull_request:
+    paths:
+      - 'functions/github_lfs_service.js'
+      - 'functions/home_center_mcp.js'
+      - 'tools/github_lfs_contract_test.mjs'
+      - '.github/workflows/github-lfs-contract.yml'
+  push:
+    branches: [feature/github-lfs-ingress]
+    paths:
+      - 'functions/github_lfs_service.js'
+      - 'functions/home_center_mcp.js'
+      - 'tools/github_lfs_contract_test.mjs'
+      - '.github/workflows/github-lfs-contract.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check functions/home_center_mcp.js
+      - run: node tools/github_lfs_contract_test.mjs
+      - run: npm --prefix functions ci
+      - run: node tools/github_admin_contract_test.mjs
+      - run: node tools/worker_profile_contract_test.mjs
