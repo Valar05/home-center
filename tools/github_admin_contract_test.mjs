@@ -129,37 +129,37 @@ try {
   assert.deepEqual(liveStatus.allowedOwners, ['Valar05']);
   assert.equal(liveStatus.secretsExposed, false);
 
-  const juneStatus = await githubAdminOperationRunOperation({admin: fakeAdmin(), user: juneUser, githubAdmin: scopedGithubAdmin, args: {operation: 'github_admin.auth_status', args: {}}});
-  assert.equal(juneStatus.enabled, true);
-  assert.equal(juneStatus.credentialScope, 'user_profile');
-  assert.deepEqual(juneStatus.allowedOwners, ['JuneGitHub']);
-  assert.equal(juneStatus.fallbackCredentialConfigured, false, 'June never inherits Drew bootstrap authority');
-  assert.equal(juneStatus.requestIdOwnershipEnforced, true);
-
+  // Revoked identities remain denied even with stale configured GitHub profiles.
+  for (const operation of ['github_admin.auth_status','github_admin.workflows.dispatch','github_admin.lfs.inventory','github_admin.lfs.verify']) {
+    await assert.rejects(
+      githubAdminOperationRunOperation({admin: fakeAdmin(), user: juneUser, githubAdmin: scopedGithubAdmin, args: {operation,args:{repo:'JuneGitHub/june-project',requestId:'revoked-identity-'+operation}}}),
+      (err) => err && err.code === 'home_center_identity_blocked'
+    );
+  }
   const timStatus = await githubAdminOperationRunOperation({admin: fakeAdmin(), user: timUser, githubAdmin: scopedGithubAdmin, args: {operation: 'github_admin.auth_status', args: {}}});
   assert.equal(timStatus.enabled, true);
   assert.deepEqual(timStatus.allowedOwners, ['TimGitHub']);
   assert.equal(timStatus.fallbackCredentialConfigured, false);
-
   await assert.rejects(
-    githubAdminOperationRunOperation({admin: fakeAdmin(), user: juneUser, githubAdmin: scopedGithubAdmin, args: {operation: 'github_admin.workflows.dispatch', args: {repo: 'Valar05/home-center', workflowId: 'ci.yml', ref: 'main', requestId: 'june-cross-owner'}}}),
+    githubAdminOperationRunOperation({admin: fakeAdmin(), user: timUser, githubAdmin: scopedGithubAdmin, args: {operation: 'github_admin.workflows.dispatch', args: {repo: 'Valar05/home-center', workflowId: 'ci.yml', ref: 'main', requestId: 'tim-cross-owner'}}}),
     (err) => err && err.code === 'github_admin_owner_not_allowed'
   );
   await assert.rejects(
-    githubAdminOperationRunOperation({admin: fakeAdmin(), user: juneUser, githubAdmin: scopedGithubAdmin, args: {operation: 'github_admin.repos.create', args: {owner: 'JuneGitHub', ownerType: 'user', name: 'new-repo', requestId: 'june-personal-create'}}}),
+    githubAdminOperationRunOperation({admin: fakeAdmin(), user: timUser, githubAdmin: scopedGithubAdmin, args: {operation: 'github_admin.repos.create', args: {owner: 'TimGitHub', ownerType: 'user', name: 'new-repo', requestId: 'tim-personal-create'}}}),
     (err) => err && err.code === 'github_admin_user_token_missing'
   );
-
   const scopedAuditAdmin = fakeAdmin();
-  const juneDispatch = await githubAdminOperationRunOperation({admin: scopedAuditAdmin, user: juneUser, githubAdmin: scopedGithubAdmin, args: {operation: 'github_admin.workflows.dispatch', args: {repo: 'JuneGitHub/june-project', workflowId: 'ci.yml', ref: 'main', requestId: 'personal-dispatch-june'}}});
   const timDispatch = await githubAdminOperationRunOperation({admin: scopedAuditAdmin, user: timUser, githubAdmin: scopedGithubAdmin, args: {operation: 'github_admin.workflows.dispatch', args: {repo: 'TimGitHub/tim-project', workflowId: 'ci.yml', ref: 'main', requestId: 'personal-dispatch-tim'}}});
-  assert.equal(juneDispatch.dispatched, true);
   assert.equal(timDispatch.dispatched, true);
-  assert.equal(scopedDispatchAttempts, 2, 'each user dispatches only through the matching personal installation');
+  assert.equal(scopedDispatchAttempts, 1, 'only the authorized scoped user dispatches');
   await assert.rejects(
-    githubAdminOperationRunOperation({admin: scopedAuditAdmin, user: timUser, githubAdmin: scopedGithubAdmin, args: {operation: 'github_admin.workflows.dispatch', args: {repo: 'TimGitHub/tim-project', workflowId: 'ci.yml', ref: 'main', requestId: 'personal-dispatch-june'}}}),
+    githubAdminOperationRunOperation({admin: scopedAuditAdmin, user, githubAdmin, args: {operation: 'github_admin.workflows.dispatch', args: {repo: 'Valar05/home-center', workflowId: 'ci.yml', ref: 'main', requestId: 'personal-dispatch-tim'}}}),
     (err) => err && err.code === 'github_admin_request_id_owner_conflict'
   );
+  for (const op of ['github_admin.lfs.inventory','github_admin.lfs.ingest_artifact','github_admin.lfs.copy_from_git','github_admin.lfs.verify']) assert.ok(registry[op]);
+  assert.equal(registry['github_admin.lfs.ingest_artifact'].requiresRequestId,true);
+  assert.equal(registry['github_admin.lfs.copy_from_git'].requiresRequestId,true);
+  await assert.rejects(githubAdminOperationRunOperation({admin:fakeAdmin(), user:timUser, githubAdmin:scopedGithubAdmin, args:{operation:'github_admin.lfs.inventory',args:{repo:'Valar05/home-center'}}}), err=>err.code==='github_admin_owner_not_allowed');
 
   process.env.HOME_CENTER_GITHUB_ADMIN_ENABLED = 'false';
   const disabledStatus = await githubAdminOperationRunOperation({admin: fakeAdmin(), user, githubAdmin, args: {operation: 'github_admin.auth_status', args: {}}});
